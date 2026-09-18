@@ -1,0 +1,9 @@
+[package]
+name = "grass"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bondage = { git = "https://github.com/Taugeshtu/bondage.git", version = "0.1.0" }
+crossterm = "0.29.0"
+ratatui = "0.30.2"

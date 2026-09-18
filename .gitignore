@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Editor and OS noise
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+.vscode/
