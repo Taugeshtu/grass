@@ -7,6 +7,7 @@ This document serves as the conceptual map and operational glossary for MacroAI 
 ## The Substrate
 
 - **[[Sheet]]**: The central, structured, and malleable blackboard representing the working state of an active problem-solving session. Holds verified data, active hypotheses, and pending work. Modified strictly via atomic diffs and typed patches, never monolithic overwrites.
+- **[[Collaboration Scratchpad]]**: The prompt-facing presentation of the [[Sheet]]. The LLM interacts with this as its immediate shared working area.
 
 ---
 

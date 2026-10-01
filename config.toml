@@ -1,0 +1,37 @@
+system_prompts_dir = "prompts"
+
+[[extractors]]
+name = "coder_tags"
+prefix = "@coder"
+terminators = ["\n\n", "\n#"]
+
+[[wires]]
+trigger = "@coder"
+shaper = "coder.prompt"
+process = "coder"
+autorun = true
+
+[[processes]]
+name = "coder"
+description = "Coding agent"
+can_call = ["lookup", "patch"]
+
+[processes.kind.llm]
+endpoint = "http://tower:8081/v1/completions"
+model = "qwen3.8-27b"
+stop_tokens = ["\n\n@grass", "<|im_end|>"]
+temperature = 0.7
+
+[[processes]]
+name = "lookup"
+description = "Read files, list directory contents, or grep for text inside files."
+can_call = []
+kind = "lookup"
+parameters = { type = "object", properties = { target = { type = "string", description = "Relative path to file or directory" }, query = { type = "string", description = "Optional text/regex pattern to grep" }, radius = { type = "integer", description = "Optional context lines around match" } }, required = ["target"] }
+
+[[processes]]
+name = "patch"
+description = "Atomic search-and-replace in an existing workspace file."
+can_call = []
+kind = "patch"
+parameters = { type = "object", properties = { target_file = { type = "string", description = "Relative path to file to edit" }, target_content = { type = "string", description = "Exact unique substring block to replace" }, replacement_content = { type = "string", description = "New replacement text" } }, required = ["target_file", "target_content", "replacement_content"] }

@@ -71,4 +71,6 @@ pub struct Invocation {
     pub input_args: Option<serde_json::Value>,
     pub sheet_span: Option<(usize, usize)>,
     pub trace: String,
+    #[serde(default)]
+    pub step_count: u32,
 }

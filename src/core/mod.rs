@@ -149,7 +149,7 @@ impl Core {
             CoreCommand::SheetChanged { content } => {
                 self.state.sheet = content;
                 self.extract_and_match_wires().await;
-                self.sweep_autorun().await;
+                self.dispatch_pending().await;
                 self.publish_state();
             }
             CoreCommand::TriggerProcess { process_name, directive } => {
@@ -169,24 +169,27 @@ impl Core {
                         input_args: None,
                         sheet_span: None,
                         trace: String::new(),
+                        step_count: 0,
                     },
                 );
-                self.launch_invocation(id).await;
+                self.dispatch_pending().await;
                 self.publish_state();
             }
             CoreCommand::ApproveInvocation { invocation_id } => {
-                if let Some(inv) = self.state.invocations.get(&invocation_id) {
+                if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
                     if inv.status == InvocationStatus::Pending {
-                        self.launch_invocation(invocation_id).await;
-                        self.publish_state();
+                        inv.autorun = true;
                     }
                 }
+                self.dispatch_pending().await;
+                self.publish_state();
             }
             CoreCommand::RejectInvocation { invocation_id } => {
                 if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
                     inv.status = InvocationStatus::Rejected;
-                    self.publish_state();
                 }
+                self.dispatch_pending().await;
+                self.publish_state();
             }
             CoreCommand::InterruptActive => {
                 if let Some(ref tx) = self.active_interrupt_tx {
@@ -250,6 +253,7 @@ impl Core {
                     input_args: None,
                     sheet_span: Some(span),
                     trace: String::new(),
+                    step_count: 0,
                 },
             );
         }
@@ -259,7 +263,7 @@ impl Core {
         let file_refs = extractors::scan_file_references(&self.state.sheet, &known_tags);
         let valid_uris: HashSet<String> = file_refs
             .iter()
-            .map(|f| format!("file:///{}", f.raw_path))
+            .map(|f| if f.raw_path.ends_with('/') { format!("dir://{}", f.raw_path) } else { format!("file://{}", f.raw_path) })
             .collect();
         self.state.referenced_resources.retain(|r| {
             if r.provenance == "disk" {
@@ -278,7 +282,7 @@ impl Core {
                 .find(|p| p.exists());
 
             if let Some(path) = path {
-                let uri = format!("file:///{}", f.raw_path);
+                let uri = if path.is_dir() { format!("dir://{}", f.raw_path) } else { format!("file://{}", f.raw_path) };
                 if !self.state.referenced_resources.iter().any(|r| r.uri == uri) {
                     if path.is_dir() {
                         if let Ok(entries) = std::fs::read_dir(&path) {
@@ -312,17 +316,49 @@ impl Core {
         }
     }
 
-    async fn sweep_autorun(&mut self) {
-        let pending_autorun: Vec<u64> = self
+    fn process_priority(&self, process_name: &str) -> u8 {
+        if let Some(bp) = self.config.processes.iter().find(|p| p.name == process_name) {
+            match bp.kind {
+                ProcessKind::Lookup => 0,
+                ProcessKind::Patch | ProcessKind::Bash { .. } => 1,
+                ProcessKind::Llm { .. } => 2,
+            }
+        } else {
+            match process_name {
+                "lookup" => 0,
+                "patch" | "bash" => 1,
+                _ => 2,
+            }
+        }
+    }
+
+    async fn dispatch_pending(&mut self) {
+        if self.active_invocation_id.is_some() {
+            return;
+        }
+
+        let mut pending: Vec<(u8, u64, bool)> = self
             .state
             .invocations
             .values()
-            .filter(|inv| inv.status == InvocationStatus::Pending && inv.autorun)
-            .map(|inv| inv.id)
+            .filter(|inv| inv.status == InvocationStatus::Pending)
+            .map(|inv| {
+                let prio = self.process_priority(&inv.target_process);
+                (prio, inv.id, inv.autorun)
+            })
             .collect();
 
-        for id in pending_autorun {
-            self.launch_invocation(id).await;
+        pending.sort_by_key(|&(prio, id, _)| (prio, id));
+
+        for (_prio, id, autorun) in pending {
+            if autorun {
+                self.launch_invocation(id).await;
+                break;
+            } else {
+                // Top priority pending invocation cannot auto-run (e.g. patch requiring manual approval).
+                // Gate higher-cost invocations behind it.
+                break;
+            }
         }
     }
 
@@ -330,6 +366,7 @@ impl Core {
         let (target_process, shaper, directive, input_args) = {
             let Some(inv) = self.state.invocations.get_mut(&invocation_id) else { return; };
             inv.status = InvocationStatus::Running;
+            inv.step_count += 1;
             (
                 inv.target_process.clone(),
                 inv.shaper.clone(),
@@ -444,128 +481,161 @@ impl Core {
         let inv_cloned = self.state.invocations.get(&invocation_id).cloned();
         let target_process = inv_cloned.as_ref().map(|i| i.target_process.clone()).unwrap_or_default();
 
-        if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
-            match &result {
-                Ok(_) => {
-                    inv.status = InvocationStatus::Settled;
-
-                    // Rewrite tag in sheet only if execution succeeded
-                    if inv.origin == InvocationOrigin::Sheet {
-                        if let Some((start, _)) = inv.sheet_span {
-                            let prefix = format!("@{}", inv.target_process);
-                            let done_prefix = format!("{}_done", prefix);
-                            if self.state.sheet[start..].starts_with(&prefix) {
-                                self.state.sheet.replace_range(start..start + prefix.len(), &done_prefix);
-                                let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
+        match &result {
+            Err(err) => {
+                if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
                     inv.status = InvocationStatus::Failed;
                     inv.trace.push_str(&format!("\n\n[ERROR: {}]\n", err));
                 }
             }
-        }
+            Ok(output) => {
+                if target_process == "lookup" {
+                    if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
+                        inv.status = InvocationStatus::Settled;
+                    }
 
-        if target_process == "lookup" {
-            if let Ok(ref output) = result {
-                let lookup_args = inv_cloned
-                    .as_ref()
-                    .and_then(|inv| inv.input_args.as_ref())
-                    .and_then(|val| serde_json::from_value::<processes::LookupArgs>(val.clone()).ok());
+                    let lookup_args = inv_cloned
+                        .as_ref()
+                        .and_then(|inv| inv.input_args.as_ref())
+                        .and_then(|val| serde_json::from_value::<processes::LookupArgs>(val.clone()).ok());
 
-                let query = lookup_args.as_ref().and_then(|a| a.query.clone());
-                let target = lookup_args
-                    .as_ref()
-                    .map(|a| a.target.clone())
-                    .or_else(|| inv_cloned.as_ref().and_then(|inv| inv.directive.clone()))
-                    .unwrap_or_else(|| ".".to_string());
+                    let query = lookup_args.as_ref().and_then(|a| a.query.clone());
+                    let target = lookup_args
+                        .as_ref()
+                        .map(|a| a.target.clone())
+                        .or_else(|| inv_cloned.as_ref().and_then(|inv| inv.directive.clone()))
+                        .unwrap_or_else(|| ".".to_string());
 
-                let text_to_append = if let Some(q) = query {
-                    let radius = lookup_args.and_then(|a| a.radius).unwrap_or(5);
-                    let body = if output.trim().is_empty() {
-                        "[NOTHING FOUND]"
-                    } else {
-                        output.trim()
-                    };
-                    format!("search for {} with radius {}, results:\n{}\n", q, radius, body)
-                } else {
-                    let path = self.state.workspace.join(&target);
-                    let base_tag = format!("@{}", target.trim_end_matches('/'));
-                    if self.state.sheet.contains(&base_tag) {
-                        String::new()
-                    } else if path.is_dir() {
-                        if target.ends_with('/') {
-                            format!("@{}", target)
+                    let text_to_append = if let Some(q) = query {
+                        let radius = lookup_args.and_then(|a| a.radius).unwrap_or(5);
+                        let body = if output.trim().is_empty() {
+                            "[NOTHING FOUND]"
                         } else {
-                            format!("@{}/", target)
-                        }
-                    } else if let Ok(meta) = std::fs::metadata(&path) {
-                        format!("@{} ({})", target, format_size(meta.len()))
+                            output.trim()
+                        };
+                        format!("search for {} with radius {}, results:\n{}\n", q, radius, body)
                     } else {
-                        format!("@{}", target)
-                    }
-                };
+                        let path = self.state.workspace.join(&target);
+                        let base_tag = format!("@{}", target.trim_end_matches('/'));
+                        if self.state.sheet.contains(&base_tag) {
+                            String::new()
+                        } else if path.is_dir() {
+                            if target.ends_with('/') {
+                                format!("@{}", target)
+                            } else {
+                                format!("@{}/", target)
+                            }
+                        } else if let Ok(meta) = std::fs::metadata(&path) {
+                            format!("@{} ({})", target, format_size(meta.len()))
+                        } else {
+                            format!("@{}", target)
+                        }
+                    };
 
-                if !text_to_append.is_empty() {
-                    if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
-                        self.state.sheet.push('\n');
+                    if !text_to_append.is_empty() {
+                        if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
+                            self.state.sheet.push('\n');
+                        }
+                        self.state.sheet.push_str(&text_to_append);
+                        if !self.state.sheet.ends_with('\n') {
+                            self.state.sheet.push('\n');
+                        }
+                        let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                        self.extract_and_match_wires().await;
                     }
-                    self.state.sheet.push_str(&text_to_append);
-                    if !self.state.sheet.ends_with('\n') {
-                        self.state.sheet.push('\n');
+                } else if target_process == "patch" {
+                    if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
+                        inv.status = InvocationStatus::Settled;
                     }
-                    let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
-                    self.extract_and_match_wires().await;
-                }
-            }
-        }
+                } else {
+                    let trace = output;
+                    let assertions = processes::extract_xml_tags(trace, "assertion");
+                    let questions = processes::extract_xml_tags(trace, "question");
+                    let calls = processes::extract_tool_calls(trace);
 
-        // Extract assertions, questions, and tool calls from trace if successful
-        if let Ok(ref trace) = result {
-            let assertions = processes::extract_xml_tags(trace, "assertion");
-            let questions = processes::extract_xml_tags(trace, "question");
-            let mut sheet_appends = String::new();
-            for a in assertions {
-                sheet_appends.push_str(&format!("!!qwen: {}\n", a));
-            }
-            for q in questions {
-                sheet_appends.push_str(&format!("??qwen: {}\n", q));
-            }
-            if !sheet_appends.is_empty() {
-                if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
-                    self.state.sheet.push('\n');
-                }
-                self.state.sheet.push_str(&sheet_appends);
-                let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
-                self.extract_and_match_wires().await;
-            }
+                    let mut sheet_appends = String::new();
+                    for a in &assertions {
+                        sheet_appends.push_str(&format!("!!qwen: {}\n", a));
+                    }
+                    for q in &questions {
+                        sheet_appends.push_str(&format!("??qwen: {}\n", q));
+                    }
+                    if !sheet_appends.is_empty() {
+                        if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
+                            self.state.sheet.push('\n');
+                        }
+                        self.state.sheet.push_str(&sheet_appends);
+                        let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                        self.extract_and_match_wires().await;
+                    }
 
-            let calls = processes::extract_tool_calls(trace);
-            for call in calls {
-                let hash = self.hash_content(&format!("{}{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default()));
-                let autorun = call.name == "lookup"; // Lookups auto-run; patch requires manual approval
-                if !self.state.invocations.values().any(|inv| inv.content_hash == hash) {
-                    let id = self.next_id();
-                    self.state.invocations.insert(
-                        id,
-                        Invocation {
-                            id,
-                            content_hash: hash,
-                            origin: InvocationOrigin::Process,
-                            target_process: call.name.clone(),
-                            shaper: None,
-                            autorun,
-                            status: InvocationStatus::Pending,
-                            directive: None,
-                            input_args: Some(call.arguments),
-                            sheet_span: None,
-                            trace: String::new(),
-                        },
-                    );
-                    if autorun {
-                        self.launch_invocation(id).await;
+                    for call in &calls {
+                        let hash = self.hash_content(&format!("{}{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default()));
+                        let autorun = call.name == "lookup";
+                        if !self.state.invocations.values().any(|inv| inv.content_hash == hash) {
+                            let id = self.next_id();
+                            self.state.invocations.insert(
+                                id,
+                                Invocation {
+                                    id,
+                                    content_hash: hash,
+                                    origin: InvocationOrigin::Process,
+                                    target_process: call.name.clone(),
+                                    shaper: None,
+                                    autorun,
+                                    status: InvocationStatus::Pending,
+                                    directive: None,
+                                    input_args: Some(call.arguments.clone()),
+                                    sheet_span: None,
+                                    trace: String::new(),
+                                    step_count: 0,
+                                },
+                            );
+                        }
+                    }
+
+                    let is_done = calls.is_empty() || !questions.is_empty();
+
+                    if is_done {
+                        if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
+                            inv.status = InvocationStatus::Settled;
+                            if inv.origin == InvocationOrigin::Sheet {
+                                if let Some((start, _)) = inv.sheet_span {
+                                    let prefix = format!("@{}", inv.target_process);
+                                    let done_prefix = format!("{}_done", prefix);
+                                    if self.state.sheet[start..].starts_with(&prefix) {
+                                        self.state.sheet.replace_range(start..start + prefix.len(), &done_prefix);
+                                        let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let limit = self
+                            .config
+                            .processes
+                            .iter()
+                            .find(|p| p.name == target_process)
+                            .and_then(|p| p.autorun_limit)
+                            .unwrap_or(10);
+
+                        if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
+                            if inv.step_count >= limit {
+                                inv.status = InvocationStatus::Settled;
+                                if inv.origin == InvocationOrigin::Sheet {
+                                    if let Some((start, _)) = inv.sheet_span {
+                                        let prefix = format!("@{}", inv.target_process);
+                                        let limited_prefix = format!("{}_depth_limited", prefix);
+                                        if self.state.sheet[start..].starts_with(&prefix) {
+                                            self.state.sheet.replace_range(start..start + prefix.len(), &limited_prefix);
+                                            let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                                        }
+                                    }
+                                }
+                            } else {
+                                inv.status = InvocationStatus::Pending;
+                            }
+                        }
                     }
                 }
             }
@@ -573,6 +643,7 @@ impl Core {
 
         self.active_interrupt_tx = None;
         self.active_invocation_id = None;
+        self.dispatch_pending().await;
         self.publish_state();
     }
 

@@ -45,8 +45,8 @@ impl ContextAssembler {
             let mut rendered = String::new();
             for r in &state.referenced_resources {
                 rendered.push_str(&format!(
-                    "### {} ({})\nProvenance: {}\n```\n{}\n```\n\n",
-                    r.title, r.uri, r.provenance, r.content
+                    "### [[{}]]\nProvenance: {}\n```\n{}\n```\n\n",
+                    r.title, r.provenance, r.content
                 ));
             }
             result = result.replace("{resources}", &rendered);
@@ -55,7 +55,7 @@ impl ContextAssembler {
         if result.contains("{resources:index}") {
             let mut index = String::new();
             for r in &state.referenced_resources {
-                index.push_str(&format!("- {} [{}] ({})\n", r.title, r.provenance, r.uri));
+                index.push_str(&format!("- [[{}]] [{}]\n", r.title, r.provenance));
             }
             result = result.replace("{resources:index}", &index);
         }

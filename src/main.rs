@@ -1,20 +1,15 @@
-pub mod args;
-pub mod config;
-pub mod core;
-pub mod extractors;
-pub mod io;
-pub mod processes;
-pub mod ui;
-
 use std::path::PathBuf;
 use std::time::Duration;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use futures_util::StreamExt;
 
-use crate::config::Config;
-use crate::core::Core;
-use crate::io::FileSitter;
-use crate::ui::UiState;
+use grass::args;
+use grass::config::{self, Config};
+use grass::core::{self, Core};
+use grass::io::FileSitter;
+use grass::ui::{self, UiState};
+
+
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -39,31 +34,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Fallback minimal config
         Config {
             snippets_dir: config_path.parent().map(|p| p.join("snippets")).unwrap_or_else(|| PathBuf::from(".config/grass/snippets")),
-            extractors: vec![crate::config::ExtractorConfig {
+            extractors: vec![config::ExtractorConfig {
                 name: "coder_tags".to_string(),
                 prefix: "@coder".to_string(),
                 terminators: vec!["\n\n".to_string(), "\n#".to_string()],
             }],
-            wires: vec![crate::config::WireConfig {
+            wires: vec![config::WireConfig {
                 trigger: "@coder".to_string(),
                 shaper: "{snippet:coder}\n\nWorkspace: {workspace}\n\n{tools}\n\n{resources}\n\n{sheet}\n\nDirective:\n{directive}\n".to_string(),
                 process: "coder".to_string(),
                 autorun: true,
             }],
-            processes: vec![crate::config::ProcessBlueprint {
+            processes: vec![config::ProcessBlueprint {
                 name: "coder".to_string(),
                 description: "Coding agent".to_string(),
                 parameters: serde_json::json!({}),
                 example: None,
                 can_call: vec!["lookup".to_string(), "patch".to_string()],
-                kind: crate::config::ProcessKind::Llm {
+                autorun_limit: Some(10),
+                kind: config::ProcessKind::Llm {
                     endpoint: "http://tower:8081/v1/completions".to_string(),
                     model: "qwen3.8-27b".to_string(),
                     stop_tokens: vec!["\n\n@grass".to_string(), "<|im_end|>".to_string()],
                     temperature: 0.7,
                 },
             },
-            crate::config::ProcessBlueprint {
+            config::ProcessBlueprint {
                 name: "lookup".to_string(),
                 description: "Read files, list directory contents, or grep for text inside files.".to_string(),
                 parameters: serde_json::json!({
@@ -77,9 +73,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }),
                 example: Some("{\"tool\": \"lookup\", \"target\": \"src/main.rs\"}".to_string()),
                 can_call: vec![],
-                kind: crate::config::ProcessKind::Lookup,
+                autorun_limit: None,
+                kind: config::ProcessKind::Lookup,
             },
-            crate::config::ProcessBlueprint {
+            config::ProcessBlueprint {
                 name: "patch".to_string(),
                 description: "Atomic search-and-replace in an existing workspace file.".to_string(),
                 parameters: serde_json::json!({
@@ -93,7 +90,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }),
                 example: Some("{\"tool\": \"patch\", \"target_file\": \"src/main.rs\", \"target_content\": \"old()\", \"replacement_content\": \"new()\"}".to_string()),
                 can_call: vec![],
-                kind: crate::config::ProcessKind::Patch,
+                autorun_limit: None,
+                kind: config::ProcessKind::Patch,
             }],
         }
     };
@@ -132,7 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let mut active_invocations: Vec<_> = snapshot
                                 .invocations
                                 .values()
-                                .filter(|inv| inv.status != crate::core::state::InvocationStatus::Settled)
+                                .filter(|inv| inv.status != core::state::InvocationStatus::Settled)
                                 .collect();
                             active_invocations.sort_by_key(|inv| inv.id);
 
@@ -148,7 +146,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let active_count = snapshot
                                 .invocations
                                 .values()
-                                .filter(|inv| inv.status != crate::core::state::InvocationStatus::Settled)
+                                .filter(|inv| inv.status != core::state::InvocationStatus::Settled)
                                 .count();
                             ui_state.scroll_down(active_count);
                         }

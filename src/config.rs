@@ -48,6 +48,8 @@ pub struct ProcessBlueprint {
     pub example: Option<String>,
     #[serde(default)]
     pub can_call: Vec<String>,
+    #[serde(default)]
+    pub autorun_limit: Option<u32>,
     pub kind: ProcessKind,
 }
 
