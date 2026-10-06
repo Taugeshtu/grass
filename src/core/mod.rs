@@ -571,6 +571,7 @@ impl Core {
                     let trace = output;
                     let assertions = processes::extract_xml_tags(trace, "assertion");
                     let questions = processes::extract_xml_tags(trace, "question");
+                    let code_blocks = processes::extract_code_blocks(trace);
                     let calls = processes::extract_tool_calls(trace);
 
                     let mut sheet_appends = String::new();
@@ -579,6 +580,9 @@ impl Core {
                     }
                     for q in &questions {
                         sheet_appends.push_str(&format!("??qwen: {}\n", q));
+                    }
+                    for cb in &code_blocks {
+                        sheet_appends.push_str(&format!("{}\n", cb));
                     }
                     for call in &calls {
                         if call.name == "lookup" {

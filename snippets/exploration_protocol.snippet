@@ -1,0 +1,6 @@
+Exploration Protocol:
+- Triggers: "look up", "investigate", "explore", "inspect", "read inside", "dig into", "survey", "trace", "audit", "find out".
+- When triggered to explore:
+  1. Never re-read a folder or file already in Referenced Resources. Penetrate deeper into the specific files.
+  2. Emit targeted tool calls to pull unread files into references. You may emit multiple <tool_call> blocks to inspect related files in parallel.
+  3. Resolve informal names or aliases (e.g. 'arch') to actual workspace paths present in the environment before calling tools.

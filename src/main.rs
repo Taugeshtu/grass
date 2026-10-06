@@ -1,10 +1,9 @@
-use std::path::PathBuf;
 use std::time::Duration;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use futures_util::StreamExt;
 
 use grass::args;
-use grass::config::{self, Config};
+use grass::config::Config;
 use grass::core::{self, Core};
 use grass::io::FileSitter;
 use grass::ui::{self, UiState};
@@ -27,74 +26,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    if cli_args.install {
+        let path = Config::install_defaults(true)?;
+        println!("Installed default config and snippets to {}", path.parent().unwrap_or(&path).display());
+        return Ok(());
+    }
+
     let config_path = Config::default_config_path();
-    let config = if config_path.exists() {
-        Config::load_from_file(&config_path)?
-    } else {
-        // Fallback minimal config
-        Config {
-            snippets_dir: config_path.parent().map(|p| p.join("snippets")).unwrap_or_else(|| PathBuf::from(".config/grass/snippets")),
-            extractors: vec![config::ExtractorConfig {
-                name: "coder_tags".to_string(),
-                prefix: "@coder".to_string(),
-                terminators: vec!["\n\n".to_string(), "\n#".to_string()],
-            }],
-            wires: vec![config::WireConfig {
-                trigger: "@coder".to_string(),
-                shaper: "{snippet:coder}\n\nWorkspace: {workspace}\n\n{tools}\n\n{resources}\n\n{sheet}\n\nDirective:\n{directive}\n".to_string(),
-                process: "coder".to_string(),
-                autorun: true,
-            }],
-            processes: vec![config::ProcessBlueprint {
-                name: "coder".to_string(),
-                description: "Coding agent".to_string(),
-                parameters: serde_json::json!({}),
-                example: None,
-                can_call: vec!["lookup".to_string(), "patch".to_string()],
-                autorun_limit: Some(10),
-                kind: config::ProcessKind::Llm {
-                    endpoint: "http://tower:8081/v1/completions".to_string(),
-                    model: "qwen3.8-27b".to_string(),
-                    stop_tokens: vec!["\n\n@grass".to_string(), "<|im_end|>".to_string()],
-                    temperature: 0.7,
-                },
-            },
-            config::ProcessBlueprint {
-                name: "lookup".to_string(),
-                description: "Read files, list directory contents, or grep for text inside files.".to_string(),
-                parameters: serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "target": { "type": "string", "description": "Relative path to file or directory" },
-                        "query": { "type": "string", "description": "Optional text/regex pattern to grep" },
-                        "radius": { "type": "integer", "description": "Optional context lines around match" }
-                    },
-                    "required": ["target"]
-                }),
-                example: Some("{\"tool\": \"lookup\", \"target\": \"src/main.rs\"}".to_string()),
-                can_call: vec![],
-                autorun_limit: None,
-                kind: config::ProcessKind::Lookup,
-            },
-            config::ProcessBlueprint {
-                name: "patch".to_string(),
-                description: "Atomic search-and-replace in an existing workspace file.".to_string(),
-                parameters: serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "target_file": { "type": "string", "description": "Relative path to file to edit" },
-                        "target_content": { "type": "string", "description": "Exact unique substring block to replace" },
-                        "replacement_content": { "type": "string", "description": "New replacement text" }
-                    },
-                    "required": ["target_file", "target_content", "replacement_content"]
-                }),
-                example: Some("{\"tool\": \"patch\", \"target_file\": \"src/main.rs\", \"target_content\": \"old()\", \"replacement_content\": \"new()\"}".to_string()),
-                can_call: vec![],
-                autorun_limit: None,
-                kind: config::ProcessKind::Patch,
-            }],
-        }
-    };
+    if !config_path.exists() {
+        Config::install_defaults(false)?;
+    }
+    let config = Config::load_from_file(&config_path)?;
 
     // 2. Start Core Actor
     let (core, mut state_rx) = Core::spawn(

@@ -13,6 +13,7 @@ ARGS:
 OPTIONS:
     -w, --workspace, -ws <PATH>    Explicit workspace root directory
     -r, --resource <PATH>          Additional resource root directory (repeatable)
+    --install                      (Re)deploy default config and snippets to ~/.config/grass
     -h, --help                     Print this help information
 ";
 
@@ -21,6 +22,7 @@ pub struct CliArgs {
     pub workspace_root: PathBuf,
     pub resource_roots: Vec<PathBuf>,
     pub sheet_path: PathBuf,
+    pub install: bool,
 }
 
 pub fn parse_cli_args<I>(args: I) -> Result<Option<CliArgs>, String>
@@ -31,11 +33,15 @@ where
     let mut target: Option<PathBuf> = None;
     let mut explicit_workspace: Option<PathBuf> = None;
     let mut extra_resources: Vec<PathBuf> = Vec::new();
+    let mut install = false;
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 return Ok(None);
+            }
+            "--install" => {
+                install = true;
             }
             "-w" | "--workspace" | "-ws" => {
                 let val = iter.next().ok_or_else(|| format!("Option '{}' requires a path argument", arg))?;
@@ -90,5 +96,6 @@ where
         workspace_root,
         resource_roots,
         sheet_path,
+        install,
     }))
 }

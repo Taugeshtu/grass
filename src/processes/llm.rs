@@ -236,6 +236,49 @@ pub fn extract_xml_tags(trace: &str, tag_name: &str) -> Vec<String> {
     items
 }
 
+pub fn extract_code_blocks(trace: &str) -> Vec<String> {
+    let cleaned = strip_thinking(trace);
+    let mut blocks = Vec::new();
+    let mut last_end = 0;
+
+    while let Some(start_rel) = cleaned[last_end..].find("```") {
+        let open_idx = last_end + start_rel;
+        let content_start = open_idx + 3;
+
+        let (close_idx, end_idx, unclosed) = match cleaned[content_start..].find("```") {
+            Some(rel) => (content_start + rel, content_start + rel + 3, false),
+            None => (cleaned.len(), cleaned.len(), true),
+        };
+
+        let preamble = cleaned[last_end..open_idx].trim_end();
+        let p1 = preamble.rfind("\n\n").map(|i| i + 2);
+        let p2 = preamble.rfind("---").map(|i| i + 3);
+        let start = p1.max(p2).unwrap_or(0);
+        let para = preamble[start..].trim();
+
+        let raw_block = cleaned[open_idx..close_idx].trim_end();
+        let block_str = if unclosed {
+            format!("{}\n```", raw_block)
+        } else {
+            cleaned[open_idx..end_idx].trim().to_string()
+        };
+
+        let result = if para.is_empty() {
+            format!("{}\n", block_str)
+        } else {
+            format!("{}\n{}\n", para, block_str)
+        };
+
+        blocks.push(result);
+        last_end = end_idx;
+        if unclosed {
+            break;
+        }
+    }
+
+    blocks
+}
+
 
 #[cfg(test)]
 mod tests {

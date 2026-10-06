@@ -101,7 +101,38 @@ impl Config {
             }
         }
     }
+
+    pub fn install_defaults(overwrite: bool) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let config_path = Self::default_config_path();
+        let config_dir = config_path.parent().ok_or("Cannot resolve config dir")?;
+        let snippets_dir = config_dir.join("snippets");
+
+        std::fs::create_dir_all(&snippets_dir)?;
+
+        if overwrite || !config_path.exists() {
+            std::fs::write(&config_path, DEFAULT_CONFIG_TOML)?;
+        }
+
+        for (filename, content) in DEFAULT_SNIPPETS {
+            let file_path = snippets_dir.join(filename);
+            if overwrite || !file_path.exists() {
+                std::fs::write(&file_path, content)?;
+            }
+        }
+
+        Ok(config_path)
+    }
 }
+
+pub static DEFAULT_CONFIG_TOML: &str = include_str!("../config.default.toml");
+
+pub static DEFAULT_SNIPPETS: &[(&str, &str)] = &[
+    ("exploration_protocol.snippet", include_str!("../snippets/exploration_protocol.snippet")),
+    ("identity.snippet", include_str!("../snippets/identity.snippet")),
+    ("mandates.snippet", include_str!("../snippets/mandates.snippet")),
+    ("operating_procedure.snippet", include_str!("../snippets/operating_procedure.snippet")),
+    ("turn_protocol.snippet", include_str!("../snippets/turn_protocol.snippet")),
+];
 
 #[cfg(test)]
 mod tests {
