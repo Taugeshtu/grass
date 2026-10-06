@@ -18,7 +18,7 @@ Description: Read files, list directory contents, or grep for text inside files.
 Arguments:
   - query (string, optional): Optional text/regex pattern to grep
   - radius (integer, optional): Optional context lines around match
-  - target (string, required): Relative path to file or directory
+  - target (string, required): Path to file or directory (relative to workspace or absolute)
 Example:
   <tool_call>
   {"tool": "lookup", "target": "architecture/belief.md"}

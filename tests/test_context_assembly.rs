@@ -96,3 +96,57 @@ fn test_cook_assembled_prompt_in_testbed() {
     assert!(assembled.contains("Exploration Protocol:"), "Prompt must include Exploration Protocol");
     assert!(assembled.contains("Turn & Tool Protocol:"), "Prompt must include Turn & Tool Protocol");
 }
+
+#[tokio::test]
+async fn test_lookup_wire_outcomes() {
+    use grass::processes::lookup::run_lookup;
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let testbed_dir = manifest_dir.join("testbed");
+
+    // 1. Success file
+    let outcome = run_lookup("subfolder/spec.md", None, &testbed_dir, &[]).await;
+    assert!(outcome.is_success());
+    let rep = outcome.to_sheet_replacement();
+    assert!(rep.starts_with("@subfolder/spec.md ("));
+
+    // 2. Fail file
+    let fail_outcome = run_lookup("subfolder/nonexistent.md", None, &testbed_dir, &[]).await;
+    assert!(!fail_outcome.is_success());
+    let fail_rep = fail_outcome.to_sheet_replacement();
+    assert_eq!(
+        fail_rep,
+        "@lookup_fail subfolder/nonexistent.md\nfile not found in workspace or resource roots"
+    );
+
+    // 3. Malformed syntax
+    let bad_outcome = run_lookup("\"unclosed quote", None, &testbed_dir, &[]).await;
+    assert!(!bad_outcome.is_success());
+    let bad_rep = bad_outcome.to_sheet_replacement();
+    assert!(bad_rep.starts_with("@lookup_fail \"unclosed quote\nmalformed arguments:"));
+}
+
+#[test]
+fn test_multi_lookup_tag_scan() {
+    let mut sheet = "@lookup /home/tau/10_PROJECTS/nixOS/layout.md\n@lookup /home/tau/10_PROJECTS/nixOS/nixOS_config/modules/\n".to_string();
+    let matches = grass::extractors::scan_tags(&sheet, "@lookup", &["\n".to_string()]);
+    assert_eq!(matches.len(), 2);
+
+    for m in &matches {
+        let needle = format!("@lookup {}", m.payload);
+        if let Some(pos) = sheet.find(&needle) {
+            let line_end = sheet[pos..].find('\n').map(|p| pos + p).unwrap_or(sheet.len());
+            let replacement = if m.payload.ends_with('/') {
+                format!("@{}", m.payload)
+            } else {
+                format!("@{} (9.3 KB)", m.payload)
+            };
+            sheet.replace_range(pos..line_end, &replacement);
+        }
+    }
+
+    assert_eq!(
+        sheet,
+        "@/home/tau/10_PROJECTS/nixOS/layout.md (9.3 KB)\n@/home/tau/10_PROJECTS/nixOS/nixOS_config/modules/\n"
+    );
+}

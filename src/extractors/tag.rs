@@ -7,7 +7,13 @@ pub struct TagMatch {
 
 pub fn scan_tags(buffer: &str, prefix: &str, terminators: &[String]) -> Vec<TagMatch> {
     let mut matches = Vec::new();
-    let default_terminators = vec!["\n\n".to_string(), "\n#".to_string()];
+    let default_terminators = vec![
+        "\n\n".to_string(),
+        "\n#".to_string(),
+        "\n@".to_string(),
+        "\n!!".to_string(),
+        "\n??".to_string(),
+    ];
     let terms = if terminators.is_empty() {
         &default_terminators
     } else {
@@ -53,7 +59,7 @@ pub fn scan_tags(buffer: &str, prefix: &str, terminators: &[String]) -> Vec<TagM
         }
 
         let abs_end = payload_start + term_offset;
-        let payload = rest[..term_offset].trim_start().to_string();
+        let payload = rest[..term_offset].trim().to_string();
 
         matches.push(TagMatch {
             prefix: prefix.to_string(),
@@ -86,5 +92,13 @@ mod tests {
         let matches = scan_tags(text, "@coder", &["\n\n".to_string()]);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].payload, "this is active");
+    }
+
+    #[test]
+    fn test_scan_tags_terminates_on_at_and_markers() {
+        let text = "@coder please check files\n@lookup foo.rs\n!!qwen: note\n??qwen: question";
+        let matches = scan_tags(text, "@coder", &[]);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].payload, "please check files");
     }
 }

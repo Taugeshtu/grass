@@ -430,24 +430,28 @@ impl Core {
             ProcessKind::Lookup => {
                 let done_tx = self.done_tx.clone();
                 let workspace = self.state.workspace.clone();
+                let resource_roots = self.state.resource_roots.clone();
                 let inv_id = invocation_id;
 
                 tokio::spawn(async move {
-                    let args: processes::LookupArgs = if let Some(val) = input_args {
-                        serde_json::from_value(val).unwrap_or(processes::LookupArgs {
-                            target: ".".to_string(),
-                            query: None,
-                            radius: Some(5),
-                        })
+                    let (directive_str, args_override) = if let Some(val) = input_args {
+                        let parsed: Option<processes::LookupArgs> = serde_json::from_value(val).ok();
+                        let dir = parsed.as_ref().map(|a| a.target.clone()).unwrap_or_default();
+                        (dir, parsed)
                     } else {
-                        processes::LookupArgs {
-                            target: directive.unwrap_or_else(|| ".".to_string()),
-                            query: None,
-                            radius: Some(5),
-                        }
+                        (directive.unwrap_or_default(), None)
                     };
 
-                    let res = processes::run_lookup(args, &workspace).await;
+                    let outcome = processes::run_lookup(
+                        &directive_str,
+                        args_override,
+                        &workspace,
+                        &resource_roots,
+                    ).await;
+
+                    let is_success = outcome.is_success();
+                    let replacement = outcome.to_sheet_replacement();
+                    let res = if is_success { Ok(replacement) } else { Err(replacement) };
                     let _ = done_tx.send((inv_id, res)).await;
                 });
             }
@@ -487,6 +491,40 @@ impl Core {
                     inv.status = InvocationStatus::Failed;
                     inv.trace.push_str(&format!("\n\n[ERROR: {}]\n", err));
                 }
+
+                if target_process == "lookup" {
+                    let replaced = if let Some(ref dir) = inv_cloned.as_ref().and_then(|i| i.directive.as_ref()) {
+                        let needle = format!("@lookup {}", dir);
+                        if let Some(pos) = self.state.sheet.find(&needle) {
+                            let line_end = self.state.sheet[pos..].find('\n').map(|p| pos + p).unwrap_or(self.state.sheet.len());
+                            self.state.sheet.replace_range(pos..line_end, err);
+                            true
+                        } else {
+                            false
+                        }
+                    } else if let Some((start, end)) = inv_cloned.as_ref().and_then(|i| i.sheet_span) {
+                        if start <= end && end <= self.state.sheet.len() && self.state.sheet[start..].starts_with("@lookup") {
+                            self.state.sheet.replace_range(start..end, err);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if !replaced {
+                        if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
+                            self.state.sheet.push('\n');
+                        }
+                        self.state.sheet.push_str(err);
+                        if !self.state.sheet.ends_with('\n') {
+                            self.state.sheet.push('\n');
+                        }
+                    }
+                    let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                    self.extract_and_match_wires().await;
+                }
             }
             Ok(output) => {
                 if target_process == "lookup" {
@@ -494,55 +532,37 @@ impl Core {
                         inv.status = InvocationStatus::Settled;
                     }
 
-                    let lookup_args = inv_cloned
-                        .as_ref()
-                        .and_then(|inv| inv.input_args.as_ref())
-                        .and_then(|val| serde_json::from_value::<processes::LookupArgs>(val.clone()).ok());
-
-                    let query = lookup_args.as_ref().and_then(|a| a.query.clone());
-                    let target = lookup_args
-                        .as_ref()
-                        .map(|a| a.target.clone())
-                        .or_else(|| inv_cloned.as_ref().and_then(|inv| inv.directive.clone()))
-                        .unwrap_or_else(|| ".".to_string());
-
-                    let text_to_append = if let Some(q) = query {
-                        let radius = lookup_args.and_then(|a| a.radius).unwrap_or(5);
-                        let body = if output.trim().is_empty() {
-                            "[NOTHING FOUND]"
+                    let replaced = if let Some(ref dir) = inv_cloned.as_ref().and_then(|i| i.directive.as_ref()) {
+                        let needle = format!("@lookup {}", dir);
+                        if let Some(pos) = self.state.sheet.find(&needle) {
+                            let line_end = self.state.sheet[pos..].find('\n').map(|p| pos + p).unwrap_or(self.state.sheet.len());
+                            self.state.sheet.replace_range(pos..line_end, output);
+                            true
                         } else {
-                            output.trim()
-                        };
-                        format!("search for {} with radius {}, results:\n{}\n", q, radius, body)
-                    } else {
-                        let path = self.state.workspace.join(&target);
-                        let base_tag = format!("@{}", target.trim_end_matches('/'));
-                        if self.state.sheet.contains(&base_tag) {
-                            String::new()
-                        } else if path.is_dir() {
-                            if target.ends_with('/') {
-                                format!("@{}", target)
-                            } else {
-                                format!("@{}/", target)
-                            }
-                        } else if let Ok(meta) = std::fs::metadata(&path) {
-                            format!("@{} ({})", target, format_size(meta.len()))
-                        } else {
-                            format!("@{}", target)
+                            false
                         }
+                    } else if let Some((start, end)) = inv_cloned.as_ref().and_then(|i| i.sheet_span) {
+                        if start <= end && end <= self.state.sheet.len() && self.state.sheet[start..].starts_with("@lookup") {
+                            self.state.sheet.replace_range(start..end, output);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
                     };
 
-                    if !text_to_append.is_empty() {
+                    if !replaced {
                         if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
                             self.state.sheet.push('\n');
                         }
-                        self.state.sheet.push_str(&text_to_append);
+                        self.state.sheet.push_str(output);
                         if !self.state.sheet.ends_with('\n') {
                             self.state.sheet.push('\n');
                         }
-                        let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
-                        self.extract_and_match_wires().await;
                     }
+                    let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                    self.extract_and_match_wires().await;
                 } else if target_process == "patch" {
                     if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
                         inv.status = InvocationStatus::Settled;
@@ -560,6 +580,48 @@ impl Core {
                     for q in &questions {
                         sheet_appends.push_str(&format!("??qwen: {}\n", q));
                     }
+                    for call in &calls {
+                        if call.name == "lookup" {
+                            let line = if let Ok(args) = serde_json::from_value::<processes::LookupArgs>(call.arguments.clone()) {
+                                if let Some(ref q) = args.query {
+                                    if let Some(r) = args.radius {
+                                        format!("@lookup \"{}\" radius={} {}\n", q, r, args.target)
+                                    } else {
+                                        format!("@lookup \"{}\" {}\n", q, args.target)
+                                    }
+                                } else {
+                                    format!("@lookup {}\n", args.target)
+                                }
+                            } else {
+                                format!("@lookup {}\n", call.arguments)
+                            };
+                            sheet_appends.push_str(&line);
+                        } else {
+                            let hash = self.hash_content(&format!("{}{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default()));
+                            let autorun = false;
+                            if !self.state.invocations.values().any(|inv| inv.content_hash == hash) {
+                                let id = self.next_id();
+                                self.state.invocations.insert(
+                                    id,
+                                    Invocation {
+                                        id,
+                                        content_hash: hash,
+                                        origin: InvocationOrigin::Process,
+                                        target_process: call.name.clone(),
+                                        shaper: None,
+                                        autorun,
+                                        status: InvocationStatus::Pending,
+                                        directive: None,
+                                        input_args: Some(call.arguments.clone()),
+                                        sheet_span: None,
+                                        trace: String::new(),
+                                        step_count: 0,
+                                    },
+                                );
+                            }
+                        }
+                    }
+
                     if !sheet_appends.is_empty() {
                         if !self.state.sheet.ends_with('\n') && !self.state.sheet.is_empty() {
                             self.state.sheet.push('\n');
@@ -567,31 +629,6 @@ impl Core {
                         self.state.sheet.push_str(&sheet_appends);
                         let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
                         self.extract_and_match_wires().await;
-                    }
-
-                    for call in &calls {
-                        let hash = self.hash_content(&format!("{}{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default()));
-                        let autorun = call.name == "lookup";
-                        if !self.state.invocations.values().any(|inv| inv.content_hash == hash) {
-                            let id = self.next_id();
-                            self.state.invocations.insert(
-                                id,
-                                Invocation {
-                                    id,
-                                    content_hash: hash,
-                                    origin: InvocationOrigin::Process,
-                                    target_process: call.name.clone(),
-                                    shaper: None,
-                                    autorun,
-                                    status: InvocationStatus::Pending,
-                                    directive: None,
-                                    input_args: Some(call.arguments.clone()),
-                                    sheet_span: None,
-                                    trace: String::new(),
-                                    step_count: 0,
-                                },
-                            );
-                        }
                     }
 
                     let is_done = calls.is_empty() || !questions.is_empty();
@@ -657,18 +694,6 @@ impl Core {
         let id = self.next_id;
         self.next_id += 1;
         id
-    }
-}
-
-fn format_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{} B", bytes)
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 }
 

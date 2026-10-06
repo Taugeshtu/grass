@@ -95,7 +95,7 @@ pub fn draw(frame: &mut Frame, state: &State, ui_state: &UiState) {
     let latest_llm = state
         .invocations
         .values()
-        .filter(|inv| inv.shaper.is_some())
+        .filter(|inv| inv.shaper.is_some() && inv.target_process != "lookup")
         .max_by_key(|inv| inv.id);
 
     let latest_trace = latest_llm

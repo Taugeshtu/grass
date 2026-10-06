@@ -3,12 +3,23 @@ system_prompts_dir = "prompts"
 [[extractors]]
 name = "coder_tags"
 prefix = "@coder"
-terminators = ["\n\n", "\n#"]
+terminators = ["\n\n", "\n#", "\n@", "\n!!", "\n??"]
+
+[[extractors]]
+name = "lookup_tags"
+prefix = "@lookup"
+terminators = ["\n"]
 
 [[wires]]
 trigger = "@coder"
 shaper = "coder.prompt"
 process = "coder"
+autorun = true
+
+[[wires]]
+trigger = "@lookup"
+shaper = "{directive}"
+process = "lookup"
 autorun = true
 
 [[processes]]
@@ -27,7 +38,7 @@ name = "lookup"
 description = "Read files, list directory contents, or grep for text inside files."
 can_call = []
 kind = "lookup"
-parameters = { type = "object", properties = { target = { type = "string", description = "Relative path to file or directory" }, query = { type = "string", description = "Optional text/regex pattern to grep" }, radius = { type = "integer", description = "Optional context lines around match" } }, required = ["target"] }
+parameters = { type = "object", properties = { target = { type = "string", description = "Path to file or directory (relative to workspace or absolute)" }, query = { type = "string", description = "Optional text/regex pattern to grep" }, radius = { type = "integer", description = "Optional context lines around match" } }, required = ["target"] }
 
 [[processes]]
 name = "patch"
