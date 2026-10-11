@@ -11,6 +11,9 @@ Referenced Resources:
 Current Session Sheet:
 {sheet}
 
+Stashed from the previous cycle:
+{stash}
+
 Directive:
 {active_trigger}
 

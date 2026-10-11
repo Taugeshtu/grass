@@ -150,3 +150,97 @@ fn test_multi_lookup_tag_scan() {
         "@/home/tau/10_PROJECTS/nixOS/layout.md (9.3 KB)\n@/home/tau/10_PROJECTS/nixOS/nixOS_config/modules/\n"
     );
 }
+
+#[test]
+fn test_stash_replacement() {
+    let unique = format!("grass_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let temp_dir = std::env::temp_dir().join(unique);
+    let grass_dir = temp_dir.join(".grass");
+    std::fs::create_dir_all(&grass_dir).unwrap();
+    let stash_path = grass_dir.join("stash.md");
+    std::fs::write(&stash_path, "stash notes from cycle 1").unwrap();
+
+    let state = State::new(
+        temp_dir.clone(),
+        vec![temp_dir.clone()],
+        temp_dir.join("session.ass"),
+    );
+    let config = Config::load_from_file(Config::default_config_path()).expect("Failed to load config");
+
+    let template = "Header\n{stash}\nFooter";
+    let compiled = ContextAssembler::compile(template, &state, &config, None, &[]);
+    assert_eq!(compiled, "Header\nstash notes from cycle 1\nFooter");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_patch_wire_and_receipt_cycle() {
+    let unique = format!("grass_test_cycle_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let temp_dir = std::env::temp_dir().join(unique);
+    let workspace = temp_dir.clone();
+    let grass_dir = workspace.join(".grass");
+    let patches_dir = grass_dir.join("patches");
+    std::fs::create_dir_all(&patches_dir).unwrap();
+
+    let target_file = workspace.join("foo.rs");
+    std::fs::write(&target_file, "fn foo() {\n    old();\n}\n").unwrap();
+
+    let patch_args = grass::processes::PatchArgs {
+        target_file: "foo.rs".to_string(),
+        target_content: "    old();".to_string(),
+        replacement_content: "    new();".to_string(),
+    };
+    std::fs::write(patches_dir.join("p001.patch"), serde_json::to_string_pretty(&patch_args).unwrap()).unwrap();
+
+    let sheet_path = workspace.join("session.ass");
+    let initial_sheet = "@foo.rs\n??patch @p001.patch: (+1 | -1) @foo.rs\n";
+    std::fs::write(&sheet_path, initial_sheet).unwrap();
+
+    let config = Config::load_from_file(Config::default_config_path()).expect("Failed to load config");
+    let (core_handle, state_rx) = grass::core::Core::spawn(
+        config,
+        workspace.clone(),
+        vec![workspace.clone()],
+        sheet_path.clone(),
+    );
+
+    core_handle.sheet_changed(initial_sheet.to_string()).await.unwrap();
+
+    // Give core a tick to process
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // Verify ??patch created a Pending invocation with autorun=false
+    {
+        let st = state_rx.borrow();
+        let patch_inv = st.invocations.values().find(|i| i.target_process == "patch");
+        assert!(patch_inv.is_some());
+        assert_eq!(patch_inv.unwrap().autorun, false);
+        assert_eq!(patch_inv.unwrap().status, grass::core::InvocationStatus::Pending);
+    }
+
+    // Now tau approves: changes ??patch to !!patch
+    let approved_sheet = "@foo.rs\n!!patch @p001.patch: (+1 | -1) @foo.rs\n";
+    core_handle.sheet_changed(approved_sheet.to_string()).await.unwrap();
+
+    // Wait for patch to execute and settle
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    // Verify file on disk was patched
+    let patched_content = std::fs::read_to_string(&target_file).unwrap();
+    assert_eq!(patched_content, "fn foo() {\n    new();\n}\n");
+
+    // Verify sheet mutated to //patch receipt
+    let final_sheet = std::fs::read_to_string(&sheet_path).unwrap();
+    assert!(final_sheet.contains("//patch p001.patch: (+1 | -1) foo.rs"), "Final sheet was: {}", final_sheet);
+
+    // Verify referenced_resources has the fresh content
+    {
+        let st = state_rx.borrow();
+        let foo_res = st.referenced_resources.iter().find(|r| r.title == "foo.rs");
+        assert!(foo_res.is_some());
+        assert_eq!(foo_res.unwrap().content, "fn foo() {\n    new();\n}\n");
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

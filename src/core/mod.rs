@@ -90,9 +90,15 @@ impl Core {
     pub fn spawn(
         config: Config,
         workspace: PathBuf,
-        resource_roots: Vec<PathBuf>,
+        mut resource_roots: Vec<PathBuf>,
         sheet_path: PathBuf,
     ) -> (CoreHandle, watch::Receiver<Arc<State>>) {
+        let patches_dir = workspace.join(".grass").join("patches");
+        let _ = std::fs::create_dir_all(&patches_dir);
+        if !resource_roots.contains(&patches_dir) {
+            resource_roots.push(patches_dir);
+        }
+
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let initial_state = Arc::new(State::new(workspace, resource_roots, sheet_path));
         let (state_tx, state_rx) = watch::channel(initial_state.clone());
@@ -216,6 +222,8 @@ impl Core {
 
         // 1. Tag extraction
         let mut new_invocations = Vec::new();
+        let mut active_sheet_hashes = HashSet::new();
+
         for ext in &self.config.extractors {
             let matches = extractors::scan_tags(&self.state.sheet, &ext.prefix, &ext.terminators);
             for m in matches {
@@ -229,6 +237,7 @@ impl Core {
                 for wire in &self.config.wires {
                     if wire.trigger == m.prefix {
                         let hash = self.hash_content(&format!("{}{}", m.prefix, m.payload));
+                        active_sheet_hashes.insert(hash);
                         if !self.state.invocations.values().any(|inv| inv.content_hash == hash) {
                             new_invocations.push((hash, wire.clone(), m.payload.clone(), m.span));
                         }
@@ -236,6 +245,14 @@ impl Core {
                 }
             }
         }
+
+        self.state.invocations.retain(|_, inv| {
+            if inv.origin == InvocationOrigin::Sheet && inv.status == InvocationStatus::Pending {
+                active_sheet_hashes.contains(&inv.content_hash)
+            } else {
+                true
+            }
+        });
 
         for (hash, wire, payload, span) in new_invocations {
             let id = self.next_id();
@@ -283,27 +300,30 @@ impl Core {
 
             if let Some(path) = path {
                 let uri = if path.is_dir() { format!("dir://{}", f.raw_path) } else { format!("file://{}", f.raw_path) };
-                if !self.state.referenced_resources.iter().any(|r| r.uri == uri) {
-                    if path.is_dir() {
-                        if let Ok(entries) = std::fs::read_dir(&path) {
-                            let mut lines = Vec::new();
-                            for entry in entries.flatten() {
-                                let name = entry.file_name().to_string_lossy().to_string();
-                                if name.starts_with('.') || name == "target" || name == "node_modules" {
-                                    continue;
-                                }
-                                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                                lines.push(if is_dir { format!("{}/", name) } else { name });
+                let content = if path.is_dir() {
+                    if let Ok(entries) = std::fs::read_dir(&path) {
+                        let mut lines = Vec::new();
+                        for entry in entries.flatten() {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                                continue;
                             }
-                            lines.sort();
-                            self.state.referenced_resources.push(ReferencedResource {
-                                uri,
-                                title: f.raw_path,
-                                content: lines.join("\n"),
-                                provenance: "disk".to_string(),
-                            });
+                            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                            lines.push(if is_dir { format!("{}/", name) } else { name });
                         }
-                    } else if let Ok(content) = std::fs::read_to_string(&path) {
+                        lines.sort();
+                        Some(lines.join("\n"))
+                    } else {
+                        None
+                    }
+                } else {
+                    std::fs::read_to_string(&path).ok()
+                };
+
+                if let Some(content) = content {
+                    if let Some(existing) = self.state.referenced_resources.iter_mut().find(|r| r.uri == uri) {
+                        existing.content = content;
+                    } else {
                         self.state.referenced_resources.push(ReferencedResource {
                             uri,
                             title: f.raw_path,
@@ -467,6 +487,22 @@ impl Core {
                             let _ = done_tx.send((inv_id, res)).await;
                             return;
                         }
+                    } else if let Some(ref dir) = directive {
+                        let patch_file = dir
+                            .split_whitespace()
+                            .find(|t| t.starts_with('@') && t.trim_end_matches(':').ends_with(".patch"))
+                            .map(|t| t.trim_start_matches('@').trim_end_matches(':'));
+
+                        if let Some(name) = patch_file {
+                            let patch_path = workspace.join(".grass").join("patches").join(name);
+                            if let Ok(content) = std::fs::read_to_string(&patch_path) {
+                                if let Ok(args) = serde_json::from_str::<processes::PatchArgs>(&content) {
+                                    let res = processes::run_patch(args, &workspace).await;
+                                    let _ = done_tx.send((inv_id, res)).await;
+                                    return;
+                                }
+                            }
+                        }
                     }
                     let _ = done_tx.send((inv_id, Err("Invalid arguments for patch".to_string()))).await;
                 });
@@ -524,6 +560,30 @@ impl Core {
                     }
                     let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
                     self.extract_and_match_wires().await;
+                } else if target_process == "patch" {
+                    let replaced = if let Some(ref dir) = inv_cloned.as_ref().and_then(|i| i.directive.as_ref()) {
+                        let needle = format!("!!patch {}", dir);
+                        if let Some(pos) = self.state.sheet.find(&needle) {
+                            let line_end = self.state.sheet[pos..].find('\n').map(|p| pos + p).unwrap_or(self.state.sheet.len());
+                            let patch_name = dir
+                                .split_whitespace()
+                                .find(|t| t.contains(".patch"))
+                                .map(|t| t.trim_start_matches('@').trim_end_matches(':'))
+                                .unwrap_or("patch");
+                            let fail_line = format!("//patch_failed {}: {}", patch_name, err);
+                            self.state.sheet.replace_range(pos..line_end, &fail_line);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if replaced {
+                        let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                        self.extract_and_match_wires().await;
+                    }
                 }
             }
             Ok(output) => {
@@ -567,12 +627,40 @@ impl Core {
                     if let Some(inv) = self.state.invocations.get_mut(&invocation_id) {
                         inv.status = InvocationStatus::Settled;
                     }
+
+                    let replaced = if let Some(ref dir) = inv_cloned.as_ref().and_then(|i| i.directive.as_ref()) {
+                        let needle = format!("!!patch {}", dir);
+                        if let Some(pos) = self.state.sheet.find(&needle) {
+                            let line_end = self.state.sheet[pos..].find('\n').map(|p| pos + p).unwrap_or(self.state.sheet.len());
+                            let clean_dir = dir.replace('@', "");
+                            let receipt = format!("//patch {}", clean_dir);
+                            self.state.sheet.replace_range(pos..line_end, &receipt);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if replaced {
+                        let _ = std::fs::write(&self.state.sheet_path, &self.state.sheet);
+                    }
+                    self.extract_and_match_wires().await;
                 } else {
                     let trace = output;
                     let assertions = processes::extract_xml_tags(trace, "assertion");
                     let questions = processes::extract_xml_tags(trace, "question");
                     let code_blocks = processes::extract_code_blocks(trace);
                     let calls = processes::extract_tool_calls(trace);
+                    let stashes = processes::extract_xml_tags(trace, "stash");
+
+                    let stash_path = self.state.workspace.join(".grass").join("stash.md");
+                    if let Some(s) = stashes.last() {
+                        let _ = std::fs::write(&stash_path, s);
+                    } else {
+                        let _ = std::fs::write(&stash_path, "");
+                    }
 
                     let mut sheet_appends = String::new();
                     for a in &assertions {
@@ -600,6 +688,26 @@ impl Core {
                                 format!("@lookup {}\n", call.arguments)
                             };
                             sheet_appends.push_str(&line);
+                        } else if call.name == "patch" {
+                            if let Ok(args) = serde_json::from_value::<processes::PatchArgs>(call.arguments.clone()) {
+                                let patches_dir = self.state.workspace.join(".grass").join("patches");
+                                let _ = std::fs::create_dir_all(&patches_dir);
+
+                                if let Some(dupe_name) = find_duplicate_patch(&patches_dir, &args) {
+                                    sheet_appends.push_str(&format!("//patch_dupe {}\n", dupe_name));
+                                } else {
+                                    let patch_name = next_patch_name(&patches_dir);
+                                    let patch_path = patches_dir.join(&patch_name);
+                                    if let Ok(json_str) = serde_json::to_string_pretty(&args) {
+                                        let _ = std::fs::write(&patch_path, json_str);
+                                    }
+                                    let (added, removed) = compute_line_hash_diff(&args.target_content, &args.replacement_content);
+                                    sheet_appends.push_str(&format!(
+                                        "??patch @{}: (+{} | -{}) @{}\n",
+                                        patch_name, added, removed, args.target_file
+                                    ));
+                                }
+                            }
                         } else {
                             let hash = self.hash_content(&format!("{}{}", call.name, serde_json::to_string(&call.arguments).unwrap_or_default()));
                             let autorun = false;
@@ -698,6 +806,100 @@ impl Core {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+}
+
+fn compute_line_hash_diff(source: &str, replacement: &str) -> (usize, usize) {
+    let hash_line = |line: &str| {
+        let mut h = DefaultHasher::new();
+        line.hash(&mut h);
+        h.finish()
+    };
+
+    let source_set: HashSet<u64> = source.lines().map(hash_line).collect();
+    let repl_set: HashSet<u64> = replacement.lines().map(hash_line).collect();
+
+    let intersection = source_set.intersection(&repl_set).count();
+    let added = repl_set.len().saturating_sub(intersection);
+    let removed = source_set.len().saturating_sub(intersection);
+    (added, removed)
+}
+
+fn next_patch_name(patches_dir: &std::path::Path) -> String {
+    let mut max_id = 0;
+    if let Ok(entries) = std::fs::read_dir(patches_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('p') && name.ends_with(".patch") {
+                let num_part = &name[1..name.len() - 6];
+                if let Ok(n) = num_part.parse::<u32>() {
+                    max_id = max_id.max(n);
+                }
+            }
+        }
+    }
+    format!("p{:03}.patch", max_id + 1)
+}
+
+fn find_duplicate_patch(patches_dir: &std::path::Path, args: &processes::PatchArgs) -> Option<String> {
+    if let Ok(entries) = std::fs::read_dir(patches_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("patch") {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    if let Ok(existing) = serde_json::from_str::<processes::PatchArgs>(&content) {
+                        if existing == *args {
+                            return Some(entry.file_name().to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_line_hash_diff() {
+        let source = "fn hello() {\n    world();\n}";
+        let repl = "fn hello() {\n    new_world();\n    more();\n}";
+        let (added, removed) = compute_line_hash_diff(source, repl);
+        assert_eq!(added, 2);
+        assert_eq!(removed, 1);
+    }
+
+    #[test]
+    fn test_next_patch_name_and_dupe() {
+        let unique = format!("grass_test_patch_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let temp_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        assert_eq!(next_patch_name(&temp_dir), "p001.patch");
+
+        let patch_args = processes::PatchArgs {
+            target_file: "src/main.rs".to_string(),
+            target_content: "foo".to_string(),
+            replacement_content: "bar".to_string(),
+        };
+
+        let p1 = temp_dir.join("p001.patch");
+        std::fs::write(&p1, serde_json::to_string_pretty(&patch_args).unwrap()).unwrap();
+
+        assert_eq!(next_patch_name(&temp_dir), "p002.patch");
+        assert_eq!(find_duplicate_patch(&temp_dir, &patch_args), Some("p001.patch".to_string()));
+
+        let different_args = processes::PatchArgs {
+            target_file: "src/main.rs".to_string(),
+            target_content: "other".to_string(),
+            replacement_content: "bar".to_string(),
+        };
+        assert_eq!(find_duplicate_patch(&temp_dir, &different_args), None);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
 

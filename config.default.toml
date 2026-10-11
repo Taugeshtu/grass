@@ -10,6 +10,16 @@ name = "lookup_tags"
 prefix = "@lookup"
 terminators = ["\n"]
 
+[[extractors]]
+name = "patch_pending_tags"
+prefix = "??patch"
+terminators = ["\n"]
+
+[[extractors]]
+name = "patch_approved_tags"
+prefix = "!!patch"
+terminators = ["\n"]
+
 [[wires]]
 trigger = "@coder"
 process = "coder"
@@ -49,6 +59,18 @@ Directive:
 trigger = "@lookup"
 shaper = "{directive}"
 process = "lookup"
+autorun = true
+
+[[wires]]
+trigger = "??patch"
+shaper = "{directive}"
+process = "patch"
+autorun = false
+
+[[wires]]
+trigger = "!!patch"
+shaper = "{directive}"
+process = "patch"
 autorun = true
 
 [[processes]]

@@ -18,6 +18,12 @@ impl ContextAssembler {
             result = result.replace("{sheet}", &state.sheet);
         }
 
+        if result.contains("{stash}") {
+            let stash_path = state.workspace.join(".grass").join("stash.md");
+            let stash = std::fs::read_to_string(stash_path).unwrap_or_default();
+            result = result.replace("{stash}", &stash);
+        }
+
         if result.contains("{directive}") {
             result = result.replace("{directive}", active_directive.unwrap_or(""));
         }

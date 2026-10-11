@@ -1,7 +1,7 @@
 use std::path::Path;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PatchArgs {
     pub target_file: String,
     pub target_content: String,
