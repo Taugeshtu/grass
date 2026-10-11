@@ -95,8 +95,8 @@ parameters = { type = "object", properties = { target = { type = "string", descr
 
 [[processes]]
 name = "patch"
-description = "Atomic search-and-replace in an existing workspace file."
+description = "Atomic search-and-replace in an existing workspace file, or create a new file (set target_content to empty string)."
 can_call = []
 kind = "patch"
 example = '{"tool": "patch", "target_file": "src/main.rs", "target_content": "old()", "replacement_content": "new()"}'
-parameters = { type = "object", properties = { target_file = { type = "string", description = "Relative path to file to edit" }, target_content = { type = "string", description = "Exact unique substring block to replace" }, replacement_content = { type = "string", description = "New replacement text" } }, required = ["target_file", "target_content", "replacement_content"] }
+parameters = { type = "object", properties = { target_file = { type = "string", description = "Relative path to file to edit or create" }, target_content = { type = "string", description = "Exact unique substring block to replace (set to \"\" to create a new file)" }, replacement_content = { type = "string", description = "New replacement text" } }, required = ["target_file", "target_content", "replacement_content"] }

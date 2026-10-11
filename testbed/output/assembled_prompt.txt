@@ -25,11 +25,11 @@ Example:
   </tool_call>
 
 Tool: patch
-Description: Atomic search-and-replace in an existing workspace file.
+Description: Atomic search-and-replace in an existing workspace file, or create a new file (set target_content to empty string).
 Arguments:
   - replacement_content (string, required): New replacement text
-  - target_content (string, required): Exact unique substring block to replace
-  - target_file (string, required): Relative path to file to edit
+  - target_content (string, required): Exact unique substring block to replace (set to "" to create a new file)
+  - target_file (string, required): Relative path to file to edit or create
 Example:
   <tool_call>
   {"tool": "patch", "target_file": "src/main.rs", "target_content": "old()", "replacement_content": "new()"}
