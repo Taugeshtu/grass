@@ -91,18 +91,31 @@ pub fn draw(frame: &mut Frame, state: &State, ui_state: &UiState) {
     );
     frame.render_widget(header, chunks[0]);
 
-    // 4. LLM Trace Panel
-    let latest_llm = state
+    // 4. Invocations resolution
+    let mut active_invocations: Vec<_> = state
         .invocations
         .values()
-        .filter(|inv| inv.shaper.is_some() && inv.target_process != "lookup")
-        .max_by_key(|inv| inv.id);
+        .filter(|inv| inv.status != InvocationStatus::Settled)
+        .collect();
+    active_invocations.sort_by_key(|inv| inv.id);
 
-    let latest_trace = latest_llm
+    // 5. Trace Panel (selected invocation, fallback to latest LLM)
+    let selected_inv = active_invocations
+        .get(ui_state.selected_invocation)
+        .copied()
+        .or_else(|| {
+            state
+                .invocations
+                .values()
+                .filter(|inv| inv.shaper.is_some() && inv.target_process != "lookup")
+                .max_by_key(|inv| inv.id)
+        });
+
+    let selected_trace = selected_inv
         .map(|inv| inv.trace.as_str())
         .unwrap_or("No active process trace.");
 
-    let proc_info = if let Some(inv) = latest_llm {
+    let proc_info = if let Some(inv) = selected_inv {
         let (status_text, _) = match inv.status {
             InvocationStatus::Pending => ("PENDING", Color::Yellow),
             InvocationStatus::Running => ("RUNNING", Color::Green),
@@ -119,11 +132,11 @@ pub fn draw(frame: &mut Frame, state: &State, ui_state: &UiState) {
     let inner_width = chunks[1].width.saturating_sub(2).max(1) as usize;
     let inner_height = chunks[1].height.saturating_sub(2);
     let mut total_lines: u16 = 0;
-    for line in latest_trace.lines() {
+    for line in selected_trace.lines() {
         let line_len = line.chars().count().max(1);
         total_lines = total_lines.saturating_add(((line_len + inner_width - 1) / inner_width) as u16);
     }
-    if latest_trace.ends_with('\n') {
+    if selected_trace.ends_with('\n') {
         total_lines = total_lines.saturating_add(1);
     }
     let max_scroll = total_lines.saturating_sub(inner_height);
@@ -140,7 +153,7 @@ pub fn draw(frame: &mut Frame, state: &State, ui_state: &UiState) {
         format!(" Thought / Execution Stream{}[PAUSED - End to follow] ", proc_info)
     };
 
-    let trace_panel = Paragraph::new(latest_trace)
+    let trace_panel = Paragraph::new(selected_trace)
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -151,7 +164,7 @@ pub fn draw(frame: &mut Frame, state: &State, ui_state: &UiState) {
         .scroll((scroll_pos, 0));
     frame.render_widget(trace_panel, chunks[1]);
 
-    // 5. Bottom Split: Invocations Deck (50%) | Resources Deck (50%)
+    // 6. Bottom Split: Invocations Deck (50%) | Resources Deck (50%)
     let bottom_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -159,13 +172,6 @@ pub fn draw(frame: &mut Frame, state: &State, ui_state: &UiState) {
             Constraint::Percentage(50),
         ])
         .split(chunks[2]);
-
-    let mut active_invocations: Vec<_> = state
-        .invocations
-        .values()
-        .filter(|inv| inv.status != InvocationStatus::Settled)
-        .collect();
-    active_invocations.sort_by_key(|inv| inv.id);
 
     let mut inv_lines = Vec::new();
     if active_invocations.is_empty() {
