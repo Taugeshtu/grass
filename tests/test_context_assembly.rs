@@ -232,7 +232,7 @@ async fn test_patch_wire_and_receipt_cycle() {
 
     // Verify sheet mutated to //patch receipt
     let final_sheet = std::fs::read_to_string(&sheet_path).unwrap();
-    assert!(final_sheet.contains("//patch p001.patch: (+1 | -1) foo.rs"), "Final sheet was: {}", final_sheet);
+    assert!(final_sheet.contains("//patch p001.patch: (+1 | -1) @foo.rs"), "Final sheet was: {}", final_sheet);
 
     // Verify referenced_resources has the fresh content
     {

@@ -632,8 +632,17 @@ impl Core {
                         let needle = format!("!!patch {}", dir);
                         if let Some(pos) = self.state.sheet.find(&needle) {
                             let line_end = self.state.sheet[pos..].find('\n').map(|p| pos + p).unwrap_or(self.state.sheet.len());
-                            let clean_dir = dir.replace('@', "");
-                            let receipt = format!("//patch {}", clean_dir);
+                            let receipt_tokens: Vec<String> = dir
+                                .split_whitespace()
+                                .map(|token| {
+                                    if token.contains(".patch") {
+                                        token.trim_start_matches('@').to_string()
+                                    } else {
+                                        token.to_string()
+                                    }
+                                })
+                                .collect();
+                            let receipt = format!("//patch {}", receipt_tokens.join(" "));
                             self.state.sheet.replace_range(pos..line_end, &receipt);
                             true
                         } else {
